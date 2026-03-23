@@ -1,36 +1,56 @@
-FROM ghcr.io/monicahq/monica-next:main AS base
+# ── COMPOSER STAGE ────────────────────────────────────────
+FROM composer:2 AS composer-stage
 
-USER root
-WORKDIR /var/www/html
+WORKDIR /app
+
+# Copy Monica source from the official image
+COPY --from=monica:5.0.0-beta.5-fpm /var/www/html .
 
 # Copy patched PHP files
-COPY --chown=www-data:www-data \
-  app/Http/Controllers/FileUploadController.php \
+COPY app/Http/Controllers/FileUploadController.php \
   app/Http/Controllers/FileUploadController.php
 
-COPY --chown=www-data:www-data \
-  app/Helpers/StorageHelper.php \
+COPY app/Helpers/StorageHelper.php \
   app/Helpers/StorageHelper.php
 
-COPY --chown=www-data:www-data \
-  app/Domains/Contact/ManageDocuments/Services/UploadFile.php \
+COPY app/Domains/Contact/ManageDocuments/Services/UploadFile.php \
   app/Domains/Contact/ManageDocuments/Services/UploadFile.php
 
-COPY --chown=www-data:www-data \
-  app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php \
+COPY app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php \
   app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php
 
-COPY --chown=www-data:www-data \
-  resources/js/Components/Uploadcare.vue \
-  resources/js/Components/Uploadcare.vue
+COPY app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostEditViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostEditViewHelper.php
 
-COPY --chown=www-data:www-data \
-  routes/web.php \
-  routes/web.php
+COPY app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostShowViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostShowViewHelper.php
+
+COPY app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalShowViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalShowViewHelper.php
+
+COPY app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalPhotoIndexViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalPhotoIndexViewHelper.php
+
+COPY app/Domains/Vault/ManageJournals/Web/ViewHelpers/SliceOfLifeShowViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/SliceOfLifeShowViewHelper.php
+
+COPY app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ModulePhotosViewHelper.php \
+  app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ModulePhotosViewHelper.php
+
+COPY app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosIndexViewHelper.php \
+  app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosIndexViewHelper.php
+
+COPY app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosShowViewHelper.php \
+  app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosShowViewHelper.php
+
+COPY app/Models/Contact.php \
+  app/Models/Contact.php
+
+COPY routes/web.php routes/web.php
 
 COPY scripts/remove-uploadcare.php /tmp/remove-uploadcare.php
 
-# Remove UploadCare SDK and add AWS S3 SDK
+# Remove uploadcare and add S3/MinIO SDK
 RUN php /tmp/remove-uploadcare.php && \
     composer require league/flysystem-aws-s3-v3 \
       --no-interaction \
@@ -47,42 +67,92 @@ FROM node:20-alpine AS frontend
 
 WORKDIR /app
 
-# Copy full source for npm build
-COPY --from=base /var/www/html/package.json .
-#COPY --from=base /var/www/html/package-lock.json .
-#COPY --from=base /var/www/html/vite.config.js . 
-#COPY --from=base /var/www/html/vite.config.ts .
-#COPY --from=base /var/www/html/tsconfig.json . 
-COPY --from=base /var/www/html/resources ./resources
-
-
-COPY --from=base /var/www/html/package.json .
-COPY package-lock.json .
-COPY --from=base /var/www/html/yarn.lock .
-COPY --from=base /var/www/html/resources ./resources
-
 COPY . .
 
-# Install and build
-RUN npm ci && npm run build
+COPY --from=composer-stage /app/package.json .
+COPY --from=composer-stage /app/yarn.lock .
+COPY --from=composer-stage /app/resources ./resources
+
+# Copy patched Vue component
+COPY resources/js/Components/Uploadcare.vue \
+  resources/js/Components/Uploadcare.vue
+
+# Copy vite config files
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/vite.config.* . 2>/dev/null || true
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/tsconfig.* . 2>/dev/null || true
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/postcss.config.* . 2>/dev/null || true
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/tailwind.config.* . 2>/dev/null || true
+
+# Enable corepack to use the Yarn version defined in package.json
+RUN corepack enable
+RUN yarn install --immutable
+RUN yarn build
 
 # ── FINAL IMAGE ───────────────────────────────────────────
-FROM base AS final
+FROM monica:5.0.0-beta.5-fpm AS final
 
-# Copy built frontend assets from frontend stage
-COPY --chown=www-data:www-data --from=frontend /app/public/build /var/www/html/public/build
+USER root
+WORKDIR /var/www/html
 
-# Clear Laravel caches
-RUN php artisan config:clear && \
-    php artisan route:clear && \
-    php artisan view:clear
+# Copy patched PHP source with updated vendor from composer stage
+COPY --chown=www-data:www-data --from=composer-stage /app/vendor ./vendor
+COPY --chown=www-data:www-data --from=composer-stage /app/composer.json .
+COPY --chown=www-data:www-data --from=composer-stage /app/composer.lock .
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Http/Controllers/FileUploadController.php \
+  app/Http/Controllers/FileUploadController.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Helpers/StorageHelper.php \
+  app/Helpers/StorageHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManageDocuments/Services/UploadFile.php \
+  app/Domains/Contact/ManageDocuments/Services/UploadFile.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php \
+  app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostEditViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostEditViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostShowViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/PostShowViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalShowViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalShowViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalPhotoIndexViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/JournalPhotoIndexViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Vault/ManageJournals/Web/ViewHelpers/SliceOfLifeShowViewHelper.php \
+  app/Domains/Vault/ManageJournals/Web/ViewHelpers/SliceOfLifeShowViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ModulePhotosViewHelper.php \
+  app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ModulePhotosViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosIndexViewHelper.php \
+  app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosIndexViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosShowViewHelper.php \
+  app/Domains/Contact/ManagePhotos/Web/ViewHelpers/ContactPhotosShowViewHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Models/Contact.php \
+  app/Models/Contact.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/routes/web.php \
+  routes/web.php
 
-# Fix permissions
-RUN chown -R www-data:www-data /var/www/html
+# Copy built frontend assets
+COPY --chown=www-data:www-data \
+  --from=frontend /app/public/build \
+  public/build
 
-# to prevent the NFS chown error when the container runs
-RUN sed -i 's/chown -R www-data:www-data/echo skipping chown/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
-RUN sed -i 's/chmod -R g+rw/echo skipping chmod/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
-RUN sed -i 's/chown www-data:www-data/echo skipping chown/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+# Patch entrypoint to skip chown on NFS
+RUN sed -i 's/chown -R www-data:www-data/echo skipping chown/g' /usr/local/bin/entrypoint.sh 2>/dev/null || true
+RUN sed -i 's/chmod -R g+rw/echo skipping chmod/g' /usr/local/bin/entrypoint.sh 2>/dev/null || true
+RUN sed -i 's/chown www-data:www-data/echo skipping chown/g' /usr/local/bin/entrypoint.sh 2>/dev/null || true
 
 USER www-data
