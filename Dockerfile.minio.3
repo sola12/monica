@@ -1,0 +1,122 @@
+# ── COMPOSER STAGE ────────────────────────────────────────
+FROM composer:2 AS composer-stage
+
+WORKDIR /app
+
+# Copy Monica source from the official image
+COPY --from=monica:5.0.0-beta.5-fpm /var/www/html .
+
+# Copy patched PHP files
+COPY app/Http/Controllers/FileUploadController.php \
+  app/Http/Controllers/FileUploadController.php
+
+COPY app/Helpers/StorageHelper.php \
+  app/Helpers/StorageHelper.php
+
+COPY app/Domains/Contact/ManageDocuments/Services/UploadFile.php \
+  app/Domains/Contact/ManageDocuments/Services/UploadFile.php
+
+COPY app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php \
+  app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php
+
+COPY routes/web.php routes/web.php
+
+COPY scripts/remove-uploadcare.php /tmp/remove-uploadcare.php
+
+
+# Remove uploadcare and add S3/MinIO SDK
+RUN php /tmp/remove-uploadcare.php && \
+    composer require league/flysystem-aws-s3-v3 \
+      --no-interaction \
+      --no-scripts \
+      --ignore-platform-reqs && \
+    composer install \
+      --no-dev \
+      --no-interaction \
+      --optimize-autoloader \
+      --ignore-platform-reqs
+
+# ── FRONTEND BUILD STAGE ──────────────────────────────────
+FROM node:20-alpine AS frontend
+
+WORKDIR /app
+
+COPY . .
+
+COPY --from=composer-stage /app/package.json .
+COPY --from=composer-stage /app/yarn.lock .
+COPY --from=composer-stage /app/resources ./resources
+
+# Copy patched Vue component
+COPY resources/js/Components/Uploadcare.vue \
+  resources/js/Components/Uploadcare.vue
+
+# Copy vite config files
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/vite.config.* . 2>/dev/null || true
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/tsconfig.* . 2>/dev/null || true
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/postcss.config.* . 2>/dev/null || true
+RUN --mount=type=bind,from=composer-stage,source=/app,target=/tmp/src \
+    cp /tmp/src/tailwind.config.* . 2>/dev/null || true
+
+#COPY --from=composer-stage /app/vite.config.* . 2>/dev/null || true
+#COPY --from=composer-stage /app/tsconfig.* . 2>/dev/null || true
+#COPY --from=composer-stage /app/postcss.config.* . 2>/dev/null || true
+#COPY --from=composer-stage /app/tailwind.config.* . 2>/dev/null || true
+
+# Enable corepack to use the Yarn version defined in package.json
+RUN corepack enable
+RUN yarn install --immutable
+RUN yarn build
+
+#RUN yarn install --frozen-lockfile && yarn build
+
+# ── FINAL IMAGE ───────────────────────────────────────────
+FROM monica:5.0.0-beta.5-fpm AS final
+
+USER root
+WORKDIR /var/www/html
+
+# Copy patched PHP source with updated vendor from composer stage
+COPY --chown=www-data:www-data --from=composer-stage /app/vendor ./vendor
+COPY --chown=www-data:www-data --from=composer-stage /app/composer.json .
+COPY --chown=www-data:www-data --from=composer-stage /app/composer.lock .
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Http/Controllers/FileUploadController.php \
+  app/Http/Controllers/FileUploadController.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Helpers/StorageHelper.php \
+  app/Helpers/StorageHelper.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManageDocuments/Services/UploadFile.php \
+  app/Domains/Contact/ManageDocuments/Services/UploadFile.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php \
+  app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php
+COPY --chown=www-data:www-data \
+  --from=composer-stage /app/routes/web.php \
+  routes/web.php
+
+# Copy built frontend assets
+COPY --chown=www-data:www-data \
+  --from=frontend /app/public/build \
+  public/build
+
+# Patch entrypoint to skip chown on NFS
+#RUN sed -i \
+#  's|chown -R www-data:www-data \${STORAGE}|echo "skipping chown \${STORAGE}"|g' \
+#  /usr/local/bin/entrypoint.sh && \
+#  grep "skipping\|chown" /usr/local/bin/entrypoint.sh
+
+# to prevent the NFS chown error when the container runs
+RUN sed -i 's/chown -R www-data:www-data/echo skipping chown/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+RUN sed -i 's/chmod -R g+rw/echo skipping chmod/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+RUN sed -i 's/chown www-data:www-data/echo skipping chown/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+
+
+
+	
+
+USER www-data

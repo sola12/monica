@@ -1,12 +1,23 @@
 <template>
-  <div @click.prevent="onClick">
-    <slot />
+  <div>
+    <input
+      ref="fileInput"
+      type="file"
+      :accept="inputAcceptTypes"
+      :multiple="multiple"
+      style="display: none"
+      @change="handleFileChange"
+    />
+    <div @click.prevent="triggerUpload">
+      <slot />
+    </div>
+    <div v-if="uploading" class="text-sm text-gray-500 mt-1">
+      Uploading... {{ uploadProgress }}%
+    </div>
   </div>
 </template>
 
 <script>
-import uploadcare from 'uploadcare-widget';
-
 export default {
   props: {
     publicKey: {
@@ -17,162 +28,93 @@ export default {
       type: Boolean,
       default: false,
     },
-    multipleMax: {
-      type: Number,
-    },
-    multipleMin: {
-      type: Number,
-    },
     imagesOnly: {
       type: Boolean,
       default: false,
     },
-    // Default value does not match the UploadCare API default.
-    previewStep: {
-      type: Boolean,
-      default: true,
-    },
-    crop: {
-      type: String,
-      default: '',
-    },
-    imageShrink: {
-      type: Boolean,
-      default: false,
-    },
-    clearable: {
-      type: Boolean,
-      default: false,
-    },
-    tabs: {
-      type: String,
-      default: 'file url camera dropbox gdrive box skydrive',
-    },
     inputAcceptTypes: {
       type: String,
+      default: '*/*',
     },
-    preferredTypes: {
-      type: String,
-    },
-    // Default value does not match the UploadCare API default.
-    systemDialog: {
-      type: Boolean,
-      default: true,
-    },
-    multipartMinSize: {
+    multipleMax: {
       type: Number,
-      default: 26214400,
-    },
-    secureSignature: {
-      type: String,
-    },
-    secureExpire: {
-      type: Number,
-    },
-    previewProxy: {
-      type: String,
-    },
-    previewUrlCallback: {
-      type: Function,
-    },
-    cdnBase: {
-      type: String,
-    },
-    doNotStore: {
-      type: Boolean,
-      default: false,
-    },
-    validators: {
-      type: Array,
+      default: 10,
     },
   },
 
   emits: ['success', 'error'],
 
+  data() {
+    return {
+      uploading: false,
+      uploadProgress: 0,
+    };
+  },
+
   methods: {
-    onClick() {
-      const {
-        publicKey,
-        multiple,
-        multipleMax,
-        multipleMin,
-        imagesOnly,
-        previewStep,
-        crop,
-        imageShrink,
-        clearable,
-        tabs,
-        inputAcceptTypes,
-        preferredTypes,
-        systemDialog,
-        multipartMinSize,
-        secureSignature,
-        secureExpire,
-        previewProxy,
-        previewUrlCallback,
-        cdnBase,
-        doNotStore,
-        validators,
-      } = this;
+    triggerUpload() {
+      this.$refs.fileInput.click();
+    },
 
-      const options = {
-        publicKey,
-        multiple,
-        multipleMax,
-        multipleMin,
-        imagesOnly,
-        previewStep,
-        crop,
-        imageShrink,
-        clearable,
-        tabs,
-        inputAcceptTypes,
-        preferredTypes,
-        systemDialog,
-        multipartMinSize,
-        secureSignature,
-        secureExpire,
-        previewProxy,
-        previewUrlCallback,
-        cdnBase,
-        doNotStore,
-      };
+    async handleFileChange(event) {
+      const files = Array.from(event.target.files);
+      if (!files.length) return;
 
-      if (validators && validators.length) {
-        Object.assign(options, { validators });
+      this.uploading = true;
+      this.uploadProgress = 0;
+
+      try {
+        if (this.multiple) {
+          for (const file of files) {
+            await this.uploadFile(file);
+          }
+        } else {
+          await this.uploadFile(files[0]);
+        }
+      } catch (err) {
+        this.$emit('error', err);
+      } finally {
+        this.uploading = false;
+        this.uploadProgress = 0;
+        // reset input so same file can be uploaded again
+        this.$refs.fileInput.value = '';
+      }
+    },
+
+    async uploadFile(file) {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      // get CSRF token from meta tag
+      const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
+
+      const response = await fetch('/upload', {
+        method: 'POST',
+        headers: {
+          'X-CSRF-TOKEN': token,
+          'Accept': 'application/json',
+        },
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.message || 'Upload failed');
       }
 
-      this.fileGroup = uploadcare.openDialog([], options);
+      const data = await response.json();
 
-      this.fileGroup.done((filePromise) => {
-        if (this.multiple) {
-          const promise = filePromise.promise();
-          promise.done(() => {
-            const files = filePromise.files();
-            files.forEach((fileProm) => {
-              fileProm.done((file) => {
-                this.$emit('success', file);
-              });
-              fileProm.fail((err) => {
-                this.$emit('error', err);
-              });
-            });
-          });
-          promise.fail((err) => {
-            this.$emit('error', err);
-          });
-        } else {
-          filePromise.done((file) => {
-            this.$emit('success', file);
-          });
-          filePromise.fail((err) => {
-            this.$emit('error', err);
-          });
-        }
+      // emit same structure that UploadCare used to emit
+      this.$emit('success', {
+        uuid: data.uuid,
+        name: data.name,
+        originalUrl: data.originalUrl,
+        cdnUrl: data.cdnUrl,
+        mimeType: data.mimeType,
+        size: data.size,
       });
-      this.fileGroup.fail((err) => {
-        this.$emit('error', err);
-      });
+
+      this.uploadProgress = 100;
     },
   },
 };

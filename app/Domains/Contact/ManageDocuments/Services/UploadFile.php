@@ -2,7 +2,6 @@
 
 namespace App\Domains\Contact\ManageDocuments\Services;
 
-use App\Exceptions\EnvVariablesNotSetException;
 use App\Models\File;
 use App\Services\BaseService;
 
@@ -12,9 +11,6 @@ class UploadFile extends BaseService
 
     private File $file;
 
-    /**
-     * Get the validation rules that apply to the service.
-     */
     public function rules(): array
     {
         return [
@@ -31,9 +27,6 @@ class UploadFile extends BaseService
         ];
     }
 
-    /**
-     * Get the permissions that apply to the user calling the service.
-     */
     public function permissions(): array
     {
         return [
@@ -43,34 +36,13 @@ class UploadFile extends BaseService
         ];
     }
 
-    /**
-     * Upload a file.
-     *
-     * This doesn't really upload a file though. Upload is handled by Uploadcare.
-     * However, we abstract uploads by the File object. This service here takes
-     * the payload that Uploadcare sends us back, and map it into a File object
-     * that the clients will consume.
-     */
     public function execute(array $data): File
     {
         $this->data = $data;
-        $this->validate();
+        $this->validateRules($this->data);
         $this->save();
 
         return $this->file;
-    }
-
-    private function validate(): void
-    {
-        if (is_null(config('services.uploadcare.private_key'))) {
-            throw new EnvVariablesNotSetException;
-        }
-
-        if (is_null(config('services.uploadcare.public_key'))) {
-            throw new EnvVariablesNotSetException;
-        }
-
-        $this->validateRules($this->data);
     }
 
     private function save(): void

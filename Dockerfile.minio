@@ -1,0 +1,88 @@
+FROM ghcr.io/monicahq/monica-next:main AS base
+
+USER root
+WORKDIR /var/www/html
+
+# Copy patched PHP files
+COPY --chown=www-data:www-data \
+  app/Http/Controllers/FileUploadController.php \
+  app/Http/Controllers/FileUploadController.php
+
+COPY --chown=www-data:www-data \
+  app/Helpers/StorageHelper.php \
+  app/Helpers/StorageHelper.php
+
+COPY --chown=www-data:www-data \
+  app/Domains/Contact/ManageDocuments/Services/UploadFile.php \
+  app/Domains/Contact/ManageDocuments/Services/UploadFile.php
+
+COPY --chown=www-data:www-data \
+  app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php \
+  app/Domains/Contact/ManageDocuments/Listeners/DeleteFileInStorage.php
+
+COPY --chown=www-data:www-data \
+  resources/js/Components/Uploadcare.vue \
+  resources/js/Components/Uploadcare.vue
+
+COPY --chown=www-data:www-data \
+  routes/web.php \
+  routes/web.php
+
+COPY scripts/remove-uploadcare.php /tmp/remove-uploadcare.php
+
+# Remove UploadCare SDK and add AWS S3 SDK
+RUN php /tmp/remove-uploadcare.php && \
+    composer require league/flysystem-aws-s3-v3 \
+      --no-interaction \
+      --no-scripts \
+      --ignore-platform-reqs && \
+    composer install \
+      --no-dev \
+      --no-interaction \
+      --optimize-autoloader \
+      --ignore-platform-reqs
+
+# ── FRONTEND BUILD STAGE ──────────────────────────────────
+FROM node:20-alpine AS frontend
+
+WORKDIR /app
+
+# Copy full source for npm build
+COPY --from=base /var/www/html/package.json .
+#COPY --from=base /var/www/html/package-lock.json .
+#COPY --from=base /var/www/html/vite.config.js . 
+#COPY --from=base /var/www/html/vite.config.ts .
+#COPY --from=base /var/www/html/tsconfig.json . 
+COPY --from=base /var/www/html/resources ./resources
+
+
+COPY --from=base /var/www/html/package.json .
+COPY package-lock.json .
+COPY --from=base /var/www/html/yarn.lock .
+COPY --from=base /var/www/html/resources ./resources
+
+COPY . .
+
+# Install and build
+RUN npm ci && npm run build
+
+# ── FINAL IMAGE ───────────────────────────────────────────
+FROM base AS final
+
+# Copy built frontend assets from frontend stage
+COPY --chown=www-data:www-data --from=frontend /app/public/build /var/www/html/public/build
+
+# Clear Laravel caches
+RUN php artisan config:clear && \
+    php artisan route:clear && \
+    php artisan view:clear
+
+# Fix permissions
+RUN chown -R www-data:www-data /var/www/html
+
+# to prevent the NFS chown error when the container runs
+RUN sed -i 's/chown -R www-data:www-data/echo skipping chown/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+RUN sed -i 's/chmod -R g+rw/echo skipping chmod/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+RUN sed -i 's/chown www-data:www-data/echo skipping chown/g'  /usr/local/bin/entrypoint.sh 2>/dev/null || true
+
+USER www-data

@@ -3,67 +3,43 @@
 namespace App\Domains\Contact\ManageDocuments\Listeners;
 
 use App\Domains\Contact\ManageDocuments\Events\FileDeleted;
-use App\Exceptions\EnvVariablesNotSetException;
 use App\Models\File;
-use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
-use Symfony\Component\HttpKernel\Exception\HttpException;
-use Uploadcare\Api;
-use Uploadcare\Configuration;
-use Uploadcare\Interfaces\File\FileInfoInterface;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Log;
 
 class DeleteFileInStorage
 {
-    /**
-     * The file instance.
-     */
     public File $file;
 
-    /**
-     * The file in Uploadcare instance.
-     */
-    public FileInfoInterface $fileInUploadcare;
-
-    /**
-     * The API used to query Uploadcare.
-     */
-    public Api $api;
-
-    /**
-     * Handle the event.
-     */
     public function handle(FileDeleted $event)
     {
         $this->file = $event->file;
-        $this->checkAPIKeyPresence();
-        $this->getFileFromUploadcare();
         $this->deleteFile();
-    }
-
-    private function checkAPIKeyPresence(): void
-    {
-        if (is_null(config('services.uploadcare.private_key'))) {
-            throw new EnvVariablesNotSetException;
-        }
-
-        if (is_null(config('services.uploadcare.public_key'))) {
-            throw new EnvVariablesNotSetException;
-        }
-    }
-
-    private function getFileFromUploadcare(): void
-    {
-        $configuration = Configuration::create(config('services.uploadcare.public_key'), config('services.uploadcare.private_key'));
-        $this->api = new Api($configuration);
-
-        try {
-            $this->fileInUploadcare = $this->api->file()->fileInfo($this->file->uuid);
-        } catch (HttpException $e) {
-            throw new BadRequestHttpException($e->getMessage());
-        }
     }
 
     private function deleteFile(): void
     {
-        $this->api->file()->deleteFile($this->fileInUploadcare);
+        try {
+            // Extract path from the URL
+            // original_url format: https://minio.../monica/uploads/uuid.ext
+            $url = $this->file->original_url;
+            $parsed = parse_url($url);
+            $path = ltrim($parsed['path'], '/');
+
+            // Remove bucket name from path if present
+            $bucket = config('filesystems.disks.s3.bucket');
+            if (str_starts_with($path, $bucket . '/')) {
+                $path = substr($path, strlen($bucket) + 1);
+            }
+
+            if (Storage::disk('s3')->exists($path)) {
+                Storage::disk('s3')->delete($path);
+            }
+        } catch (\Exception $e) {
+            Log::error('Failed to delete file from storage: ' . $e->getMessage(), [
+                'file_uuid' => $this->file->uuid,
+                'original_url' => $this->file->original_url,
+            ]);
+        }
     }
 }

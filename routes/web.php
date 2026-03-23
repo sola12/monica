@@ -740,3 +740,8 @@ Route::middleware([
     // User & Profile...
     Route::delete('auth/{driver}', [UserTokenController::class, 'destroy'])->name('provider.delete');
 });
+
+// Custom file upload endpoint (replaces UploadCare)
+Route::post('/upload', [App\Http\Controllers\FileUploadController::class, 'upload'])
+    ->middleware(['auth'])
+    ->name('file.upload');
